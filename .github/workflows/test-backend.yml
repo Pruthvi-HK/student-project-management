@@ -21,6 +21,7 @@ jobs:
       FIRST_SUPERUSER_PASSWORD: buildtrace_ci_admin_password
       SMTP_HOST: mailpit
       EMAILS_FROM_EMAIL: info@example.com
+      DATABASE_URL: postgresql://postgres:buildtrace_ci_password@localhost:5432/app
       PUBLISH_COVERAGE: >-
         ${{ github.event.repository.visibility == 'public' &&
         (github.repository == 'fastapi/full-stack-fastapi-template' || vars.ARTIFACT_VIEWER_ENABLED == 'true') }}
