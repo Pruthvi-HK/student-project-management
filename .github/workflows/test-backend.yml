@@ -15,6 +15,12 @@ jobs:
     timeout-minutes: 5
     env:
       PROJECT_NAME: BuildTrace
+      POSTGRES_PASSWORD: buildtrace_ci_password
+      SECRET_KEY: buildtrace-ci-only-secret-key
+      FIRST_SUPERUSER: admin@example.com
+      FIRST_SUPERUSER_PASSWORD: buildtrace_ci_admin_password
+      SMTP_HOST: mailpit
+      EMAILS_FROM_EMAIL: info@example.com
       PUBLISH_COVERAGE: >-
         ${{ github.event.repository.visibility == 'public' &&
         (github.repository == 'fastapi/full-stack-fastapi-template' || vars.ARTIFACT_VIEWER_ENABLED == 'true') }}
