@@ -31,6 +31,8 @@ Run backend commands from `./backend/` with `uv run`. Make sure your editor uses
 
 Modify or add SQLModel models for data and SQL tables in `./backend/app/models.py`, API endpoints in `./backend/app/api/`, CRUD (Create, Read, Update, Delete) utils in `./backend/app/crud.py`.
 
+Project creation must go through `crud.create_project`, which creates the project and exactly one active Leader membership in the same transaction. Do not create Project rows directly. Future membership departure, deactivation, and leadership-transfer services must preserve exactly one active Leader for every non-archived project.
+
 ## VS Code
 
 There are already configurations in place to run the backend through the VS Code debugger, so that you can use breakpoints, pause and explore variables, etc.
@@ -60,6 +62,22 @@ $ docker compose exec backend bash
 
 ## Backend Tests
 
+Backend tests require a dedicated PostgreSQL database whose name ends in `_test`. The test configuration is explicit and fail-closed: `BUILDTRACE_TEST_DATABASE_URL` is required, overrides `DATABASE_URL` for the test process, and must identify a database ending in `_test`. Setup and cleanup also verify the connected database name before writing or deleting rows. Tests will stop before cleanup if the variable is missing or points at another database; there is no development-database fallback.
+
+For local PowerShell development, create a disposable database and set both variables from `backend/` (replace the password placeholder with the local PostgreSQL password):
+
+```powershell
+docker compose up -d db
+docker compose exec db createdb -U postgres buildtrace_test
+Set-Location backend
+$env:BUILDTRACE_TEST_DATABASE_URL = "postgresql://postgres:<local-password>@localhost:5432/buildtrace_test"
+$env:DATABASE_URL = $env:BUILDTRACE_TEST_DATABASE_URL
+uv run alembic upgrade head
+uv run bash scripts/test.sh
+```
+
+The test fixture clears the test database at session end. Never point either variable at a development or production database.
+
 To test the backend from the `backend` directory, run:
 
 ```console
@@ -72,10 +90,12 @@ If you use GitHub Actions, the tests will run automatically.
 
 ### Test a Running Stack
 
-If your stack is already up and you just want to run the tests, you can use:
+For a running Compose stack, create and migrate the dedicated test database first. The backend service needs both environment variables set to the same test URL (use the `db` hostname inside Compose):
 
 ```bash
-docker compose exec backend bash scripts/tests-start.sh
+docker compose exec db createdb -U postgres buildtrace_test
+docker compose exec -e BUILDTRACE_TEST_DATABASE_URL='postgresql://postgres:<local-password>@db:5432/buildtrace_test' -e DATABASE_URL='postgresql://postgres:<local-password>@db:5432/buildtrace_test' backend bash -lc 'alembic upgrade head'
+docker compose exec -e BUILDTRACE_TEST_DATABASE_URL='postgresql://postgres:<local-password>@db:5432/buildtrace_test' -e DATABASE_URL='postgresql://postgres:<local-password>@db:5432/buildtrace_test' backend bash scripts/tests-start.sh
 ```
 
 The `/app/backend/scripts/tests-start.sh` script calls `pytest`. If you need to pass extra arguments to `pytest`, you can pass them to that command and they will be forwarded.

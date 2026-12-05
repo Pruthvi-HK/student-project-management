@@ -79,6 +79,32 @@ def test_recovery_password_user_not_exits(
     }
 
 
+def test_recovery_password_does_not_email_inactive_user(
+    client: TestClient, db: Session
+) -> None:
+    email = random_email()
+    user = create_user(
+        session=db,
+        user_create=UserCreate(email=email, password=random_lower_string()),
+    )
+    user.is_active = False
+    db.add(user)
+    db.commit()
+
+    with (
+        patch("app.core.config.settings.SMTP_HOST", "smtp.example.com"),
+        patch("app.core.config.settings.EMAILS_FROM_EMAIL", "sender@example.com"),
+        patch("app.api.routes.login.send_email") as send_email,
+    ):
+        response = client.post(f"{settings.API_V1_STR}/password-recovery/{email}")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "message": "If that email is registered, we sent a password recovery link"
+    }
+    send_email.assert_not_called()
+
+
 def test_reset_password(client: TestClient, db: Session) -> None:
     email = random_email()
     password = random_lower_string()
@@ -124,6 +150,26 @@ def test_reset_password_invalid_token(
     assert "detail" in response
     assert r.status_code == 400
     assert response["detail"] == "Invalid token"
+
+
+def test_reset_password_rejects_inactive_user(client: TestClient, db: Session) -> None:
+    email = random_email()
+    user = create_user(
+        session=db,
+        user_create=UserCreate(email=email, password=random_lower_string()),
+    )
+    user.is_active = False
+    db.add(user)
+    db.commit()
+    token = generate_password_reset_token(email=email)
+
+    response = client.post(
+        f"{settings.API_V1_STR}/reset-password/",
+        json={"new_password": random_lower_string(), "token": token},
+    )
+
+    assert response.status_code == 400
+    assert response.json() == {"detail": "Inactive user"}
 
 
 def test_login_with_bcrypt_password_upgrades_to_argon2(

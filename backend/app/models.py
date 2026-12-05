@@ -1,7 +1,9 @@
 import uuid
 from datetime import UTC, datetime
+from enum import StrEnum
 
-from pydantic import EmailStr
+from pydantic import EmailStr, field_validator
+from sqlalchemy import CheckConstraint, Index, text
 from sqlmodel import Field, Relationship, SQLModel
 
 
@@ -124,3 +126,89 @@ class TokenPayload(SQLModel):
 class NewPassword(SQLModel):
     token: str
     new_password: str = Field(min_length=8, max_length=128)
+
+
+class ProjectRole(StrEnum):
+    LEADER = "LEADER"
+    FACULTY_MENTOR = "FACULTY_MENTOR"
+    STUDENT = "STUDENT"
+
+
+class ProjectCreate(SQLModel):
+    name: str = Field(min_length=1, max_length=255)
+    description: str | None = Field(default=None, max_length=2000)
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str) -> str:
+        name = value.strip()
+        if not name:
+            raise ValueError("Project name must not be blank")
+        return name
+
+
+class Project(SQLModel, table=True):
+    __tablename__ = "project"
+    __table_args__ = (
+        CheckConstraint("length(trim(name)) > 0", name="ck_project_name_not_blank"),
+        Index("ix_project_archived_at", "archived_at"),
+    )
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    name: str = Field(max_length=255)
+    description: str | None = Field(default=None, max_length=2000)
+    created_at: datetime = Field(default_factory=get_datetime_utc)
+    updated_at: datetime = Field(default_factory=get_datetime_utc)
+    archived_at: datetime | None = None
+
+
+class ProjectMember(SQLModel, table=True):
+    __tablename__ = "project_member"
+    __table_args__ = (
+        CheckConstraint(
+            "role IN ('LEADER', 'FACULTY_MENTOR', 'STUDENT')",
+            name="ck_project_member_role",
+        ),
+        Index(
+            "uq_project_member_active_user_project",
+            "project_id",
+            "user_id",
+            unique=True,
+            postgresql_where=text("left_at IS NULL"),
+            sqlite_where=text("left_at IS NULL"),
+        ),
+        Index(
+            "uq_project_member_active_leader",
+            "project_id",
+            unique=True,
+            postgresql_where=text("left_at IS NULL AND role = 'LEADER'"),
+            sqlite_where=text("left_at IS NULL AND role = 'LEADER'"),
+        ),
+        Index("ix_project_member_user_left_at", "user_id", "left_at"),
+        Index("ix_project_member_project_left_at", "project_id", "left_at"),
+    )
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    project_id: uuid.UUID = Field(
+        foreign_key="project.id", nullable=False, ondelete="RESTRICT"
+    )
+    user_id: uuid.UUID = Field(
+        foreign_key="user.id", nullable=False, ondelete="RESTRICT"
+    )
+    role: ProjectRole = Field(nullable=False)
+    joined_at: datetime = Field(default_factory=get_datetime_utc)
+    left_at: datetime | None = None
+
+
+class ProjectPublic(SQLModel):
+    id: uuid.UUID
+    name: str
+    description: str | None = None
+    created_at: datetime
+    updated_at: datetime
+    archived_at: datetime | None = None
+
+
+class ProjectsPublic(SQLModel):
+    data: list[ProjectPublic]
+    count: int

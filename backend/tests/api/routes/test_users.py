@@ -6,9 +6,17 @@ from sqlmodel import Session, select
 
 from app import crud
 from app.core.config import settings
+from app.core.db import engine
 from app.core.security import verify_password
-from app.models import User, UserCreate
-from tests.utils.user import create_random_user
+from app.models import (
+    Item,
+    ItemCreate,
+    ProjectCreate,
+    ProjectMember,
+    User,
+    UserCreate,
+)
+from tests.utils.user import create_random_user, user_authentication_headers
 from tests.utils.utils import random_email, random_lower_string
 
 
@@ -448,6 +456,95 @@ def test_delete_user_me(client: TestClient, db: Session) -> None:
     assert user_db is None
 
 
+def test_self_delete_anonymizes_user_with_project_history(
+    client: TestClient, db: Session
+) -> None:
+    user, password, headers = _create_user_with_project_history(client=client, db=db)
+    user_id = user.id
+    original_email = user.email
+    original_password_hash = user.hashed_password
+    membership = db.exec(
+        select(ProjectMember).where(ProjectMember.user_id == user_id)
+    ).one()
+
+    response = client.delete(f"{settings.API_V1_STR}/users/me", headers=headers)
+
+    assert response.status_code == 200
+    assert response.json() == {"message": "User deleted successfully"}
+    db.expire_all()
+    retained_user = db.get(User, user_id)
+    assert retained_user
+    assert retained_user.id == user_id
+    assert retained_user.email != original_email
+    assert retained_user.email.endswith("@invalid.invalid")
+    assert retained_user.full_name is None
+    assert retained_user.is_active is False
+    assert retained_user.is_superuser is False
+    assert retained_user.hashed_password != original_password_hash
+    assert db.get(ProjectMember, membership.id)
+    assert db.exec(select(Item).where(Item.owner_id == user_id)).first()
+
+    old_credentials_response = client.post(
+        f"{settings.API_V1_STR}/login/access-token",
+        data={"username": original_email, "password": password},
+    )
+    assert old_credentials_response.status_code == 400
+    old_token_response = client.get(
+        f"{settings.API_V1_STR}/users/me", headers=headers
+    )
+    assert old_token_response.status_code == 400
+
+
+def test_admin_delete_anonymizes_user_with_project_history(
+    client: TestClient,
+    db: Session,
+    superuser_token_headers: dict[str, str],
+) -> None:
+    user, _, _ = _create_user_with_project_history(client=client, db=db)
+    user_id = user.id
+
+    response = client.delete(
+        f"{settings.API_V1_STR}/users/{user_id}",
+        headers=superuser_token_headers,
+    )
+
+    assert response.status_code == 200
+    db.expire_all()
+    retained_user = db.get(User, user_id)
+    assert retained_user
+    assert retained_user.is_active is False
+    assert retained_user.full_name is None
+    assert retained_user.email.endswith("@invalid.invalid")
+    assert db.exec(select(ProjectMember).where(ProjectMember.user_id == user_id)).first()
+    assert db.exec(select(Item).where(Item.owner_id == user_id)).first()
+
+
+def _create_user_with_project_history(
+    *, client: TestClient, db: Session
+) -> tuple[User, str, dict[str, str]]:
+    email = random_email()
+    password = random_lower_string()
+    user = crud.create_user(
+        session=db,
+        user_create=UserCreate(
+            email=email, password=password, full_name="History Owner"
+        ),
+    )
+    project = crud.create_project(
+        session=db,
+        project_in=ProjectCreate(name=f"History {user.id}"),
+        creator=user,
+    )
+    crud.create_item(
+        session=db,
+        item_in=ItemCreate(title="Retained item"),
+        owner_id=user.id,
+    )
+    headers = user_authentication_headers(client=client, email=email, password=password)
+    assert project.id
+    return user, password, headers
+
+
 def test_delete_user_me_as_superuser(
     client: TestClient, superuser_token_headers: dict[str, str]
 ) -> None:
@@ -477,6 +574,32 @@ def test_delete_user_super_user(
     assert deleted_user["message"] == "User deleted successfully"
     result = db.exec(select(User).where(User.id == user_id)).first()
     assert result is None
+
+
+def test_admin_delete_user_without_project_history_removes_items(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+    db: Session,
+) -> None:
+    user = crud.create_user(
+        session=db,
+        user_create=UserCreate(email=random_email(), password=random_lower_string()),
+    )
+    item = crud.create_item(
+        session=db,
+        item_in=ItemCreate(title="Item removed with account"),
+        owner_id=user.id,
+    )
+
+    response = client.delete(
+        f"{settings.API_V1_STR}/users/{user.id}",
+        headers=superuser_token_headers,
+    )
+
+    assert response.status_code == 200
+    with Session(engine) as verification_session:
+        assert verification_session.get(User, user.id) is None
+        assert verification_session.get(Item, item.id) is None
 
 
 def test_delete_user_not_found(

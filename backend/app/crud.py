@@ -1,10 +1,21 @@
+import secrets
 import uuid
 from typing import Any
 
 from sqlmodel import Session, select
 
 from app.core.security import get_password_hash, verify_password
-from app.models import Item, ItemCreate, User, UserCreate, UserUpdate
+from app.models import (
+    Item,
+    ItemCreate,
+    Project,
+    ProjectCreate,
+    ProjectMember,
+    ProjectRole,
+    User,
+    UserCreate,
+    UserUpdate,
+)
 
 
 def create_user(*, session: Session, user_create: UserCreate) -> User:
@@ -66,3 +77,50 @@ def create_item(*, session: Session, item_in: ItemCreate, owner_id: uuid.UUID) -
     session.commit()
     session.refresh(db_item)
     return db_item
+
+
+def create_project(
+    *, session: Session, project_in: ProjectCreate, creator: User
+) -> Project:
+    project = Project.model_validate(project_in)
+    try:
+        session.add(project)
+        session.flush()
+        leader_membership = ProjectMember(
+            project_id=project.id,
+            user_id=creator.id,
+            role=ProjectRole.LEADER,
+        )
+        session.add(leader_membership)
+        session.commit()
+        session.refresh(project)
+    except Exception:
+        session.rollback()
+        raise
+    return project
+
+
+def delete_user_account(*, session: Session, db_user: User) -> None:
+    """Delete an account safely, retaining the identity when project history exists."""
+    has_project_history = session.exec(
+        select(ProjectMember.id)
+        .where(ProjectMember.user_id == db_user.id)
+        .limit(1)
+    ).first() is not None
+
+    try:
+        if has_project_history:
+            db_user.email = f"deleted+{db_user.id.hex}@invalid.invalid"
+            db_user.full_name = None
+            db_user.is_active = False
+            db_user.is_superuser = False
+            db_user.hashed_password = get_password_hash(secrets.token_urlsafe(48))
+            session.add(db_user)
+        else:
+            # Preserve existing behavior for users with no retained project history.
+            # The existing User.items ORM cascade removes their dependent Items.
+            session.delete(db_user)
+        session.commit()
+    except Exception:
+        session.rollback()
+        raise

@@ -31,6 +31,15 @@ jobs:
           version: "latest-known"
       - run: docker compose down -v --remove-orphans
       - run: docker compose up -d --wait db mailpit
+      - name: Create dedicated test database
+        run: docker compose exec -T db createdb -U postgres buildtrace_test
+      - name: Configure test database URL
+        working-directory: backend
+        run: |
+          test_database_url="$(uv run python -W ignore -c 'from app.core.config import settings; from urllib.parse import urlsplit, urlunsplit; parsed=urlsplit(str(settings.DATABASE_URL)); print(urlunsplit((parsed.scheme, parsed.netloc, "/buildtrace_test", parsed.query, parsed.fragment)))')"
+          echo "::add-mask::$test_database_url"
+          echo "DATABASE_URL=$test_database_url" >> "$GITHUB_ENV"
+          echo "BUILDTRACE_TEST_DATABASE_URL=$test_database_url" >> "$GITHUB_ENV"
       - name: Migrate DB
         run: uv run bash scripts/prestart.sh
         working-directory: backend
