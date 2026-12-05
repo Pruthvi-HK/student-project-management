@@ -14,6 +14,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
+      PROJECT_NAME: BuildTrace
       PUBLISH_COVERAGE: >-
         ${{ github.event.repository.visibility == 'public' &&
         (github.repository == 'fastapi/full-stack-fastapi-template' || vars.ARTIFACT_VIEWER_ENABLED == 'true') }}
