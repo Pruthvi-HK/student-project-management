@@ -1,6 +1,7 @@
 import uuid
 from datetime import UTC, datetime
 from enum import StrEnum
+from typing import Literal
 
 from pydantic import EmailStr, field_validator
 from sqlalchemy import CheckConstraint, Index, text
@@ -147,6 +148,15 @@ class ProjectCreate(SQLModel):
         return name
 
 
+class ProjectMemberCreate(SQLModel):
+    email: EmailStr
+    role: Literal[ProjectRole.STUDENT, ProjectRole.FACULTY_MENTOR]
+
+
+class ProjectMemberRoleUpdate(SQLModel):
+    role: Literal[ProjectRole.STUDENT, ProjectRole.FACULTY_MENTOR]
+
+
 class Project(SQLModel, table=True):
     __tablename__ = "project"
     __table_args__ = (
@@ -199,6 +209,31 @@ class ProjectMember(SQLModel, table=True):
     joined_at: datetime = Field(default_factory=get_datetime_utc)
     left_at: datetime | None = None
 
+class ProjectMemberRoleHistory(SQLModel, table=True):
+    __tablename__ = "project_member_role_history"
+    __table_args__ = (
+        CheckConstraint(
+            "previous_role <> new_role",
+            name="ck_project_member_role_history_role_changed",
+        ),
+        Index(
+            "ix_project_member_role_history_membership_changed_at",
+            "membership_id",
+            "changed_at",
+        ),
+    )
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    membership_id: uuid.UUID = Field(
+        foreign_key="project_member.id", nullable=False, ondelete="RESTRICT"
+    )
+    previous_role: ProjectRole = Field(nullable=False)
+    new_role: ProjectRole = Field(nullable=False)
+    changed_by_user_id: uuid.UUID = Field(
+        foreign_key="user.id", nullable=False, ondelete="RESTRICT"
+    )
+    changed_at: datetime = Field(default_factory=get_datetime_utc)
+
 
 class ProjectPublic(SQLModel):
     id: uuid.UUID
@@ -211,4 +246,23 @@ class ProjectPublic(SQLModel):
 
 class ProjectsPublic(SQLModel):
     data: list[ProjectPublic]
+    count: int
+
+
+class ProjectMemberUserPublic(SQLModel):
+    email: str
+    full_name: str | None = None
+
+
+class ProjectMemberPublic(SQLModel):
+    id: uuid.UUID
+    user_id: uuid.UUID
+    role: ProjectRole
+    joined_at: datetime
+    left_at: datetime | None = None
+    user: ProjectMemberUserPublic
+
+
+class ProjectMembersPublic(SQLModel):
+    data: list[ProjectMemberPublic]
     count: int

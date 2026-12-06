@@ -2,7 +2,7 @@ import secrets
 import uuid
 from typing import Any
 
-from sqlmodel import Session, select
+from sqlmodel import Session, func, select
 
 from app.core.security import get_password_hash, verify_password
 from app.models import (
@@ -11,10 +11,12 @@ from app.models import (
     Project,
     ProjectCreate,
     ProjectMember,
+    ProjectMemberRoleHistory,
     ProjectRole,
     User,
     UserCreate,
     UserUpdate,
+    get_datetime_utc,
 )
 
 
@@ -100,13 +102,103 @@ def create_project(
     return project
 
 
+def create_project_member(
+    *, session: Session, project_id: uuid.UUID, user_id: uuid.UUID, role: ProjectRole
+) -> ProjectMember:
+    membership = ProjectMember(
+        project_id=project_id,
+        user_id=user_id,
+        role=role,
+    )
+    try:
+        session.add(membership)
+        session.commit()
+        session.refresh(membership)
+    except Exception:
+        session.rollback()
+        raise
+    return membership
+
+
+def get_project_members(
+    *,
+    session: Session,
+    project_id: uuid.UUID,
+    include_inactive: bool,
+    skip: int,
+    limit: int,
+) -> tuple[list[tuple[ProjectMember, User]], int]:
+    membership_filters = [ProjectMember.project_id == project_id]
+    if not include_inactive:
+        membership_filters.append(ProjectMember.left_at.is_(None))
+
+    count = session.exec(
+        select(func.count()).select_from(ProjectMember).where(*membership_filters)
+    ).one()
+    memberships = session.exec(
+        select(ProjectMember, User)
+        .join(User, User.id == ProjectMember.user_id)
+        .where(*membership_filters)
+        .order_by(ProjectMember.joined_at, ProjectMember.id)
+        .offset(skip)
+        .limit(limit)
+    ).all()
+    return memberships, count
+
+
+def remove_project_member(
+    *, session: Session, membership: ProjectMember
+) -> ProjectMember:
+    """Mark a project membership as inactive without deleting its history."""
+    membership.left_at = get_datetime_utc()
+    try:
+        session.add(membership)
+        session.commit()
+        session.refresh(membership)
+    except Exception:
+        session.rollback()
+        raise
+    return membership
+
+
+def change_project_member_role(
+    *,
+    session: Session,
+    membership: ProjectMember,
+    new_role: ProjectRole,
+    changed_by_user_id: uuid.UUID,
+) -> ProjectMember:
+    previous_role = membership.role
+    if previous_role == new_role:
+        return membership
+
+    role_history = ProjectMemberRoleHistory(
+        membership_id=membership.id,
+        previous_role=previous_role,
+        new_role=new_role,
+        changed_by_user_id=changed_by_user_id,
+    )
+    try:
+        membership.role = new_role
+        session.add(membership)
+        session.flush()
+        session.add(role_history)
+        session.commit()
+        session.refresh(membership)
+    except Exception:
+        session.rollback()
+        raise
+    return membership
+
+
 def delete_user_account(*, session: Session, db_user: User) -> None:
     """Delete an account safely, retaining the identity when project history exists."""
-    has_project_history = session.exec(
-        select(ProjectMember.id)
-        .where(ProjectMember.user_id == db_user.id)
-        .limit(1)
-    ).first() is not None
+    has_project_history = (
+        session.exec(
+            select(ProjectMember.id).where(ProjectMember.user_id == db_user.id).limit(1)
+        ).first()
+        is not None
+    )
 
     try:
         if has_project_history:
